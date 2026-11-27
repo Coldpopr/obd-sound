@@ -35,6 +35,12 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install sdl2:x64-windows sdl2-image:x64-windows boost-filesystem:x64-windows boost-system:x64-windows boost-regex:x64-windows boost-thread:x64-windows boost-program-options:x64-windows boost-test:x64-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fix Boost compatibility
+        shell: pwsh
+        run: |
+          $file = "sim/dependencies/submodules/piranha/src/path.cpp"
+          $content = Get-Content $file -Raw
+          $content.Replace("is_complete()", "is_absolute()") | Set-Content $file
       - name: Configure and build
         shell: pwsh
         run: |
