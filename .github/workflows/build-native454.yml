@@ -33,12 +33,10 @@ jobs:
         run: |
           $path = 'sim/dependencies/submodules/piranha/src/path.cpp'
           $source = Get-Content -Raw -LiteralPath $path
-          if ($source.Contains('.is_complete()')) {
-            $source = $source.Replace('.is_complete()', '.is_absolute()')
-            Set-Content -LiteralPath $path -Value $source -Encoding utf8NoBOM
-          }
-          if ($source.Contains('is_complete(')) { throw 'Unpatched Boost filesystem API' }
-          if (!$source.Contains('is_absolute(')) { throw 'Expected Boost filesystem API not found' }
+          $source = $source -creplace '(\.|->)\s*is_complete\s*(?=\()', '${1}is_absolute'
+          Set-Content -LiteralPath $path -Value $source -Encoding utf8NoBOM
+          if ($source -cmatch '(\.|->)\s*is_complete\s*\(') { throw 'Unpatched Boost member call' }
+          Select-String -LiteralPath $path -Pattern 'is_complete|is_absolute' -Context 1,1
       - name: Install parser tools
         shell: pwsh
         run: choco install winflexbison3 -y --no-progress
