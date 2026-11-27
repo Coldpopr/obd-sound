@@ -28,6 +28,17 @@ jobs:
           Path('integration/smoke.py').write_bytes(base64.b64decode('aW1wb3J0IHN1YnByb2Nlc3Msc3RydWN0LHBhdGhsaWIsc3lzLCBhcnJheQpyb290PXBhdGhsaWIuUGF0aChzeXMuYXJndlsxXSkucmVzb2x2ZSgpCnA9c3VicHJvY2Vzcy5Qb3Blbihbc3RyKHJvb3QvJ25hdGl2ZTQ1NC5leGUnKV0sY3dkPXJvb3Qsc3RkaW49c3VicHJvY2Vzcy5QSVBFLHN0ZG91dD1zdWJwcm9jZXNzLlBJUEUpCnRyeToKICAgIHBlYWs9MDsgY291bnQ9MAogICAgZm9yIHJwbSBpbiAoNzUwLDE1MDAsMzAwMCw1NTAwKToKICAgICAgICBmb3IgaSBpbiByYW5nZSg2MCk6CiAgICAgICAgICAgIHAuc3RkaW4ud3JpdGUoZid7cnBtfSAuMzUgLjE1XG4nLmVuY29kZSgpKTsgcC5zdGRpbi5mbHVzaCgpCiAgICAgICAgICAgIGg9cC5zdGRvdXQucmVhZCg0KTsgYXNzZXJ0IGxlbihoKT09NCwnTmF0aXZlIHByb2Nlc3MgZXhpdGVkJwogICAgICAgICAgICBuPXN0cnVjdC51bnBhY2soJzxJJyxoKVswXTsgYXNzZXJ0IDg1MDw9bjw9OTEwLG4KICAgICAgICAgICAgYj1wLnN0ZG91dC5yZWFkKDIqbik7IGFzc2VydCBsZW4oYik9PTIqbgogICAgICAgICAgICBhPWFycmF5LmFycmF5KCdoJyk7IGEuZnJvbWJ5dGVzKGIpOyBwZWFrPW1heChwZWFrLG1heChtYXAoYWJzLGEpKSk7IGNvdW50Kz1uCiAgICBhc3NlcnQgcGVhaz4wLCdTaWxlbnQgb3V0cHV0JzsgcHJpbnQoJ05hdGl2ZSBzbW9rZSB0ZXN0OicsY291bnQsJ3NhbXBsZXMsIHBlYWsnLHBlYWspCmZpbmFsbHk6CiAgICBwLnRlcm1pbmF0ZSgpOyBwLndhaXQoKQo='))
           PYCODE
           python integration/patch.py sim
+      - name: Fix Boost filesystem compatibility
+        shell: pwsh
+        run: |
+          $path = 'sim/dependencies/submodules/piranha/src/path.cpp'
+          $source = Get-Content -Raw -LiteralPath $path
+          if ($source.Contains('.is_complete()')) {
+            $source = $source.Replace('.is_complete()', '.is_absolute()')
+            Set-Content -LiteralPath $path -Value $source -Encoding utf8NoBOM
+          }
+          if ($source.Contains('is_complete(')) { throw 'Unpatched Boost filesystem API' }
+          if (!$source.Contains('is_absolute(')) { throw 'Expected Boost filesystem API not found' }
       - name: Install parser tools
         shell: pwsh
         run: choco install winflexbison3 -y --no-progress
@@ -42,7 +53,7 @@ jobs:
           $env:Path += ";C:\ProgramData\chocolatey\bin"
           $flex = (Get-Command win_flex.exe).Source
           $bison = (Get-Command win_bison.exe).Source
-          cmake -S sim -B sim/build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows "-DFLEX_EXECUTABLE=$flex" "-DBISON_EXECUTABLE=$bison" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DDISCORD_ENABLED=OFF -DDTV=OFF
+          cmake -S sim -B sim/build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows "-DFLEX_EXECUTABLE=$flex" "-DBISON_EXECUTABLE=$bison" -DDISCORD_ENABLED=OFF -DDTV=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build sim/build --config Release --target native454 --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
