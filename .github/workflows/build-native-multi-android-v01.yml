@@ -50,6 +50,14 @@ jobs:
           git -C sim checkout 85f7c3b959a908ed5232ede4f1a4ac7eafe6b630
           git -C sim submodule update --init dependencies/submodules/piranha dependencies/submodules/simple-2d-constraint-solver
           python3 native-android/native/prepare.py sim
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('sim/dependencies/submodules/simple-2d-constraint-solver/include/sparse_matrix.h')
+          source = p.read_text()
+          if '#include "matrix.h"' not in source:
+              p.write_text('#include "matrix.h"\n' + source)
+          print('Matrix definition included in sparse_matrix.h')
+          PYCODE
       - name: Build ARM64 audio-only worker
         run: |
           cmake -S sim -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/27.2.12479018/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static
