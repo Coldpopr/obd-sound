@@ -1,0 +1,241 @@
+name: Engine Audio Bank - Custom and Extreme
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: Engine to render
+        type: choice
+        required: true
+        default: chevrolet_454
+        options:
+          - chevrolet_454
+          - toyota_2jz
+          - gm_ls
+          - ferrari_f136
+          - bmw_m52
+          - audi_i5
+          - custom
+          - engine_m3
+          - engine_bh
+          - engine_racing
+          - engine_h2
+          - engine_l1
+      quality:
+        description: Number of RPM and load recordings
+        type: choice
+        required: true
+        default: HD-65
+        options:
+          - Original-21
+          - HD-65
+          - Ultra-175
+          - Extreme-561
+      custom_file:
+        description: Path under custom-engines/ (custom only)
+        default: motor.mr
+        type: string
+      custom_entry:
+        description: Public node name, main, or top-level (custom only)
+        default: main
+        type: string
+      custom_idle:
+        description: Idle RPM (custom only)
+        default: "850"
+        type: string
+      custom_max:
+        description: Maximum RPM, 0 = 92% of detected redline (custom only)
+        default: "0"
+        type: string
+      probe_only:
+        description: Only check compatibility, do not render
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: windows-2022
+    timeout-minutes: 350
+    env:
+      ENGINE_ID: ${{ inputs.engine }}
+      BANK_QUALITY: ${{ inputs.quality }}
+      CUSTOM_FILE: ${{ inputs.custom_file }}
+      CUSTOM_ENTRY: ${{ inputs.custom_entry }}
+      CUSTOM_IDLE: ${{ inputs.custom_idle }}
+      CUSTOM_MAX: ${{ inputs.custom_max }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: user-project
+          persist-credentials: false
+      - name: Fetch original generator
+        run: |
+          git clone --depth 1 https://github.com/Vangardo/engine-sim-unity-audio.git generator
+          if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+          git -C generator rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify generator revision' }
+      - name: Build original Windows generator
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\Build-Generator.ps1
+          if (!(Test-Path -LiteralPath 'bin/Release/EngineAudioGenerator.exe')) { throw 'Generator executable missing' }
+      - name: Prepare engine preset
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ENGINE_ID -notin @('engine_m3','engine_bh','engine_racing','engine_h2','engine_l1','custom')) {
+            git clone --no-checkout https://github.com/ange-yaghi/engine-sim.git ../original-sim
+            if ($LASTEXITCODE -ne 0) { throw 'Engine source clone failed' }
+            git -C ../original-sim checkout 85f7c3b959a908ed5232ede4f1a4ac7eafe6b630
+            if ($LASTEXITCODE -ne 0) { throw 'Engine source checkout failed' }
+          }
+          @'
+          import os, json, shutil, re
+          from pathlib import Path
+          p = Path('engine-banks.json')
+          settings = json.loads(p.read_text(encoding='utf-8-sig'))
+          ident = os.environ['ENGINE_ID']
+          presets = {
+              'chevrolet_454': ('Chevrolet 454 V8','chevrolet/chev_truck_454.mr','chev_truck_454',850),
+              'toyota_2jz': ('Toyota 2JZ','atg-video-2/03_2jz.mr','main',850),
+              'gm_ls': ('GM LS V8','atg-video-2/07_gm_ls.mr','main',850),
+              'ferrari_f136': ('Ferrari F136 V8','atg-video-2/08_ferrari_f136_v8.mr','main',1000),
+              'bmw_m52': ('BMW M52B28','bmw/M52B28.mr','M52B28',850),
+              'audi_i5': ('Audi I5','audi/i5.mr','audi_i5_2_2L',850),
+          }
+          if ident in presets:
+              name, rel, entry, idle = presets[ident]
+              src = Path('../original-sim/assets/engines') / rel
+              dest = Path('Presets/Imported') / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(src, dest)
+              engine = dict(moduleId=ident, displayName=name, preset=dest.as_posix(), entry=entry, fallbackIdleRpm=idle, idleRpm=idle)
+          elif ident == 'custom':
+              root = Path('../user-project/custom-engines').resolve()
+              src = (root / os.environ['CUSTOM_FILE']).resolve()
+              assert src.is_relative_to(root) and src.is_file() and src.suffix.lower() == '.mr', 'Upload the .mr under custom-engines/ in the selected branch'
+              entry = os.environ['CUSTOM_ENTRY'].strip()
+              assert entry == 'top-level' or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', entry), 'Invalid entry node'
+              idle = int(os.environ['CUSTOM_IDLE'])
+              assert 200 <= idle <= 4000, 'Invalid idle RPM'
+              destroot = Path('Presets/Custom')
+              shutil.copytree(root, destroot, dirs_exist_ok=True)
+              dest = destroot / src.relative_to(root)
+              engine = dict(moduleId=ident, displayName=src.stem, preset=dest.as_posix(), entry=entry, fallbackIdleRpm=idle, idleRpm=idle)
+          else:
+              engine = next(e for e in settings['engines'] if e['moduleId'] == ident)
+          settings['engines'] = [engine]
+          p.write_text(json.dumps(settings, indent=2), encoding='utf-8')
+          print(engine)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Preset preparation failed' }
+      - name: Probe selected engine
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\Generate-All.ps1 -ModuleId $env:ENGINE_ID -ProbeOnly | Tee-Object -FilePath probe.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Preset probe failed' }
+      - name: Configure recording density
+        if: ${{ !inputs.probe_only }}
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import os, json, re
+          from pathlib import Path
+          p = Path('engine-banks.json')
+          settings = json.loads(p.read_text(encoding='utf-8-sig'))
+          engine = settings['engines'][0]
+          quality = os.environ['BANK_QUALITY']
+          factor, loads = {
+              'Original-21': (1, settings['loads']),
+              'HD-65': (2, [0.0, 0.22, 0.45, 0.72, 1.0]),
+              'Ultra-175': (4, [0.0, 0.15, 0.30, 0.45, 0.63, 0.82, 1.0]),
+              'Extreme-561': (0, [i/10 for i in range(11)]),
+          }[quality]
+          match = re.search(r'REDLINE_RPM=([0-9.]+)', Path('probe.txt').read_text(encoding='utf-8-sig'))
+          assert match, 'Generator did not report redline'
+          redline = float(match[1])
+          original = engine.get('rpms')
+          if original is None:
+              idle = engine['idleRpm']
+              maxrpm = int(os.environ['CUSTOM_MAX']) if engine['moduleId'] == 'custom' else 0
+              maxrpm = maxrpm or int(redline * .92)
+              assert idle < maxrpm <= int(redline * .96), 'RPM range outside engine limits'
+              original = [round(idle+(maxrpm-idle)*i/6) for i in range(7)]
+          if factor:
+              rpms = [round(a+(b-a)*i/factor) for a,b in zip(original,original[1:]) for i in range(factor)] + [original[-1]]
+          else:
+              rpms = [round(original[0]+(original[-1]-original[0])*i/50) for i in range(51)]
+          assert len(rpms) == len(set(rpms)), 'Invalid RPM grid'
+          if engine['moduleId'] not in ('engine_m3','engine_bh','engine_racing','engine_h2','engine_l1'):
+              assert rpms[-1] <= int(redline*.96), 'RPM grid exceeds redline limit'
+          engine['rpms'] = rpms
+          settings['rpmPoints'] = len(rpms)
+          settings['loads'] = loads
+          p.write_text(json.dumps(settings, indent=2), encoding='utf-8')
+          print('RPM:', rpms, 'loads:', loads, 'expected loops:', len(rpms)*len(loads))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Density configuration failed' }
+      - name: Render WAV bank offline
+        if: ${{ !inputs.probe_only }}
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\Generate-All.ps1 -ModuleId $env:ENGINE_ID
+      - name: Verify generated audio bank
+        if: ${{ !inputs.probe_only }}
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import os, json, wave
+          from pathlib import Path
+          root = Path('GeneratedBanks') / os.environ['ENGINE_ID']
+          bank = json.loads((root / 'EngineAudioBank.json').read_text(encoding='utf-8-sig'))
+          settings = json.loads(Path('engine-banks.json').read_text(encoding='utf-8-sig'))
+          engine = next(e for e in settings['engines'] if e['moduleId'] == os.environ['ENGINE_ID'])
+          states = bank['states']
+          expected = len(engine['rpms']) * len(settings['loads'])
+          assert len(states) == expected, (len(states), expected)
+          assert len({s['clip'] for s in states}) == expected, 'Duplicate WAV paths'
+          assert len({s['rpm'] for s in states}) == len(engine['rpms']), 'RPM grid collapsed'
+          assert len({s['load'] for s in states}) == len(settings['loads']), 'Incomplete load grid'
+          assert len({(s['rpm'],s['load']) for s in states}) == expected, 'Incomplete state grid'
+          for clip in [bank['startClip'], bank['shutdownClip']] + [s['clip'] for s in states]:
+              with wave.open(str(root / clip), 'rb') as w:
+                  assert w.getnchannels() == 1 and w.getsampwidth() == 2
+                  assert w.getframerate() == bank['sampleRate'] and w.getnframes() > 0
+                  assert any(w.readframes(w.getnframes())), f'Silent PCM: {clip}'
+          for state in states:
+              print(state['rpm'], state['load'], 'measured RPM:', state['measuredRpm'], 'seam:', state['seamError'])
+          print(f'Validated {expected} loops plus start and shutdown')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Audio bank verification failed' }
+      - name: Upload WAV and JSON
+        if: ${{ !inputs.probe_only }}
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: AudioBank-${{ inputs.engine }}-${{ inputs.quality }}
+          path: |
+            generator/GeneratedBanks/${{ inputs.engine }}/
+          if-no-files-found: error
+      - name: Link to download
+        if: ${{ !inputs.probe_only }}
+        run: |
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '[Download generated audio bank](${{ steps.upload.outputs.artifact-url }})'
+      - name: Upload preset diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Engine-probe-diagnostics
+          path: |
+            generator/probe.txt
+            generator/engine-banks.json
+            generator/ThirdParty/engine-sim-runtime/error_log.log
+          if-no-files-found: warn
