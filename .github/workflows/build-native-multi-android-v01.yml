@@ -18,6 +18,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -26,7 +28,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y flex bison ninja-build
           SDK="${ANDROID_HOME:?}"
-          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          MANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$MANAGER" ]; then
+            MANAGER="$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$MANAGER"
+          "$MANAGER" --version
+          "$MANAGER" --sdk_root="$SDK" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          test -f "$SDK/ndk/27.2.12479018/build/cmake/android.toolchain.cmake"
           echo "sdk.dir=$SDK" > native-android/local.properties
       - name: Fetch pinned Engine Simulator
         run: |
