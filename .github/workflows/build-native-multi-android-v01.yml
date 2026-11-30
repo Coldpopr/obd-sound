@@ -80,6 +80,12 @@ jobs:
           assert source.count(old) == 1, 'Unexpected RingBuffer overwrite implementation'
           p.write_text(source.replace(old, 'if (m_start + index < m_capacity) {'))
           print('RingBuffer overwrite index corrected')
+          p = root/'dependencies/submodules/piranha/include/path.h'
+          source = p.read_text()
+          assert 'std::filesystem::path' in source, 'Unexpected Piranha path implementation'
+          if '#include <filesystem>' not in source:
+              p.write_text('#include <filesystem>\n' + source)
+          print('Piranha: standard filesystem header included')
           PYCODE
       - name: Build ARM64 audio-only worker
         run: |
