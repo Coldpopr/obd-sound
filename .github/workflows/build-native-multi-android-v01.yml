@@ -74,6 +74,12 @@ jobs:
           assert all(x in source for x in ('double p_fuel = 0.0;', 'double p_inert = 1.0;', 'double p_o2 = 0.0;'))
           p.write_text(source.replace(old, 'const Mix &mix = {0.0, 1.0, 0.0}'))
           print('GasSystem default mixture preserved: fuel=0, inert=1, oxygen=0')
+          p = root/'include/ring_buffer.h'
+          source = p.read_text()
+          old = 'if (start + index < m_capacity) {'
+          assert source.count(old) == 1, 'Unexpected RingBuffer overwrite implementation'
+          p.write_text(source.replace(old, 'if (m_start + index < m_capacity) {'))
+          print('RingBuffer overwrite index corrected')
           PYCODE
       - name: Build ARM64 audio-only worker
         run: |
