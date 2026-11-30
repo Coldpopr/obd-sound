@@ -1,0 +1,134 @@
+name: Build Android APK FIX 11
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    - name: Restore Android project
+      shell: bash
+      run: |
+        test -f native-android-fix11.zip
+        printf '%s  %s\n' 'cef35a47ef4d91f1c3760a95d85d1e645c1ba61036dec4156db2094f3e236178' native-android-fix11.zip | sha256sum -c -
+        python3 -m zipfile -e native-android-fix11.zip native-android
+        python3 - <<'PYCODE'
+        from pathlib import Path
+        p = Path('native-android/app/build.gradle.kts')
+        source = p.read_text()
+        assert source.count('minSdk = 26') == 1
+        p.write_text(source.replace('minSdk = 26', 'minSdk = 28'))
+        PYCODE
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.9'
+    - name: Install Android and parser tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y flex bison ninja-build
+        SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        test -d "$SDK"
+        echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+        echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+        MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+        if [ ! -x "$MANAGER" ]; then
+          MANAGER="$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+        fi
+        test -x "$MANAGER"
+        echo "Using $MANAGER"
+        "$MANAGER" --version
+        # Preserve sdkmanager's exit code, not the SIGPIPE from yes.
+        set +o pipefail
+        yes | "$MANAGER" --sdk_root="$SDK" --licenses > /tmp/android-licenses.log 2>&1 || { tail -n 40 /tmp/android-licenses.log; exit 1; }
+        set -o pipefail
+        tail -n 3 /tmp/android-licenses.log
+        "$MANAGER" --sdk_root="$SDK" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+        test -f "$SDK/ndk/27.2.12479018/build/cmake/android.toolchain.cmake"
+        echo "sdk.dir=$SDK" > native-android/local.properties
+    - name: FIX 11 - Fetch pinned Engine Simulator
+      run: |
+        git clone https://github.com/ange-yaghi/engine-sim.git sim
+        git -C sim checkout 85f7c3b959a908ed5232ede4f1a4ac7eafe6b630
+        git -C sim submodule update --init dependencies/submodules/piranha dependencies/submodules/simple-2d-constraint-solver
+        python3 native-android/native/prepare.py sim
+        python3 - <<'PYCODE'
+        from pathlib import Path
+        p = Path('sim/dependencies/submodules/simple-2d-constraint-solver/include/sparse_matrix.h')
+        source = p.read_text()
+        if '#include "matrix.h"' not in source:
+            p.write_text('#include "matrix.h"\n' + source)
+        print('Matrix definition included in sparse_matrix.h')
+        import re
+        root = Path('sim')
+        for folder in (root/'src', root/'include', root/'dependencies/submodules/piranha', root/'dependencies/submodules/simple-2d-constraint-solver'):
+            for f in folder.rglob('*'):
+                if f.is_file() and f.suffix.lower() in ('.h', '.hpp', '.cpp', '.cc', '.cxx', '.c', '.inl'):
+                    original = f.read_bytes()
+                    updated = re.sub(rb'(?m)^([ \t]*#[ \t]*include[ \t]*")([^"\r\n]+)(")', lambda m: m[1]+m[2].replace(b'\\', b'/')+m[3], original)
+                    if updated != original:
+                        f.write_bytes(updated)
+                        print('Normalized include paths:', f)
+        p = root/'include/gas_system.h'
+        source = p.read_text()
+        old = 'const Mix &mix = {}'
+        assert source.count(old) == 4, 'Unexpected GasSystem defaults'
+        assert all(x in source for x in ('double p_fuel = 0.0;', 'double p_inert = 1.0;', 'double p_o2 = 0.0;'))
+        p.write_text(source.replace(old, 'const Mix &mix = {0.0, 1.0, 0.0}'))
+        print('GasSystem default mixture preserved: fuel=0, inert=1, oxygen=0')
+        p = root/'include/ring_buffer.h'
+        source = p.read_text()
+        old = 'if (start + index < m_capacity) {'
+        assert source.count(old) == 1, 'Unexpected RingBuffer overwrite implementation'
+        p.write_text(source.replace(old, 'if (m_start + index < m_capacity) {'))
+        print('RingBuffer overwrite index corrected')
+        p = root/'dependencies/submodules/piranha/include/path.h'
+        source = p.read_text()
+        assert 'std::filesystem::path' in source, 'Unexpected Piranha path implementation'
+        if '#include <filesystem>' not in source:
+            p.write_text('#include <filesystem>\n' + source)
+        print('Piranha: standard filesystem header included')
+        PYCODE
+    - name: Build ARM64 audio-only worker
+      run: |
+        cmake -S sim -B native-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/27.2.12479018/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static
+        cmake --build native-build --target nativeworker --parallel 4 -- -k 0
+        mkdir -p native-android/app/src/main/jniLibs/arm64-v8a
+        cp native-build/nativeworker native-android/app/src/main/jniLibs/arm64-v8a/libnativeworker.so
+        file native-build/nativeworker
+    - name: Package original engine profiles and responses
+      run: |
+        mkdir -p native-android/app/src/main/assets
+        python3 - <<'PYCODE'
+        from pathlib import Path
+        import zipfile
+        root=Path('sim')
+        with zipfile.ZipFile('native-android/app/src/main/assets/engine-data.zip','w',zipfile.ZIP_DEFLATED) as z:
+            for name in ['assets','es']:
+                for p in (root/name).rglob('*'):
+                    if p.is_file() and p.suffix.lower() in ('.mr','.wav'):
+                        z.write(p,p.relative_to(root))
+            z.write(root/'LICENSE','LICENSE-engine-sim.txt')
+        PYCODE
+    - name: Assemble APK
+      working-directory: native-android
+      run: gradle assembleDebug --stacktrace
+    - name: Verify APK exists
+      shell: bash
+      run: |
+        ls -lh native-android/app/build/outputs/apk/debug/
+        compgen -G "native-android/app/build/outputs/apk/debug/*.apk" > /dev/null
+    - name: Upload APK
+      uses: actions/upload-artifact@v4
+      with:
+        name: Native-Multi-Android-FIX11
+        path: native-android/app/build/outputs/apk/debug/*.apk
+        if-no-files-found: error
+    - name: Confirm artifact uploaded
+      run: echo "FIX 11 - APK upload completed"
+'on':
+  workflow_dispatch: null
