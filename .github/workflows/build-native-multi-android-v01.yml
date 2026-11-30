@@ -57,6 +57,23 @@ jobs:
           if '#include "matrix.h"' not in source:
               p.write_text('#include "matrix.h"\n' + source)
           print('Matrix definition included in sparse_matrix.h')
+          import re
+          root = Path('sim')
+          for folder in (root/'src', root/'include', root/'dependencies/submodules/piranha', root/'dependencies/submodules/simple-2d-constraint-solver'):
+              for f in folder.rglob('*'):
+                  if f.is_file() and f.suffix.lower() in ('.h', '.hpp', '.cpp', '.cc', '.cxx', '.c', '.inl'):
+                      original = f.read_bytes()
+                      updated = re.sub(rb'(?m)^([ \t]*#[ \t]*include[ \t]*")([^"\r\n]+)(")', lambda m: m[1]+m[2].replace(b'\\', b'/')+m[3], original)
+                      if updated != original:
+                          f.write_bytes(updated)
+                          print('Normalized include paths:', f)
+          p = root/'include/gas_system.h'
+          source = p.read_text()
+          old = 'const Mix &mix = {}'
+          assert source.count(old) == 4, 'Unexpected GasSystem defaults'
+          assert all(x in source for x in ('double p_fuel = 0.0;', 'double p_inert = 1.0;', 'double p_o2 = 0.0;'))
+          p.write_text(source.replace(old, 'const Mix &mix = {0.0, 1.0, 0.0}'))
+          print('GasSystem default mixture preserved: fuel=0, inert=1, oxygen=0')
           PYCODE
       - name: Build ARM64 audio-only worker
         run: |
