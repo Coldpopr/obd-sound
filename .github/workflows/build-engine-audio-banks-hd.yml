@@ -1,0 +1,129 @@
+name: Engine Audio Bank - HD
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: Engine to render (original example presets)
+        type: choice
+        required: true
+        default: engine_m3
+        options:
+          - engine_m3
+          - engine_bh
+          - engine_racing
+          - engine_h2
+          - engine_l1
+      quality:
+        description: Number of RPM and load recordings
+        type: choice
+        required: true
+        default: HD-65
+        options:
+          - Original-21
+          - HD-65
+          - Ultra-175
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      ENGINE_ID: ${{ inputs.engine }}
+      BANK_QUALITY: ${{ inputs.quality }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch original generator
+        run: |
+          git clone --depth 1 https://github.com/Vangardo/engine-sim-unity-audio.git generator
+          if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+          git -C generator rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify generator revision' }
+      - name: Build original Windows generator
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\Build-Generator.ps1
+          if (!(Test-Path -LiteralPath 'bin/Release/EngineAudioGenerator.exe')) { throw 'Generator executable missing' }
+      - name: Configure recording density
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import os, json
+          from pathlib import Path
+          settings = json.loads(Path('engine-banks.json').read_text(encoding='utf-8-sig'))
+          engine = next(e for e in settings['engines'] if e['moduleId'] == os.environ['ENGINE_ID'])
+          quality = os.environ['BANK_QUALITY']
+          original = engine['rpms']
+          assert len(original) == 7 and all(a < b for a,b in zip(original,original[1:])), original
+          factor, loads = {
+              'Original-21': (1, settings['loads']),
+              'HD-65': (2, [0.0, 0.22, 0.45, 0.72, 1.0]),
+              'Ultra-175': (4, [0.0, 0.15, 0.30, 0.45, 0.63, 0.82, 1.0]),
+          }[quality]
+          # Keep all original RPM points and subdivide each gap evenly.
+          rpms = [round(a + (b-a)*i/factor) for a,b in zip(original,original[1:]) for i in range(factor)] + [original[-1]]
+          assert len(rpms) == len(set(rpms)) and len(rpms) == (len(original)-1)*factor+1
+          assert len({round(v*100) for v in loads}) == len(loads)
+          engine['rpms'] = rpms
+          settings['rpmPoints'] = len(rpms)
+          settings['loads'] = loads
+          settings['engines'] = [engine]
+          Path('engine-banks.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
+          print('RPM:', rpms)
+          print('Load:', loads)
+          print('Expected loops:', len(rpms)*len(loads))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Density configuration failed' }
+      - name: Validate selected engine
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\Generate-All.ps1 -ModuleId $env:ENGINE_ID -ProbeOnly
+      - name: Render WAV bank offline
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\Generate-All.ps1 -ModuleId $env:ENGINE_ID
+      - name: Verify generated audio bank
+        working-directory: generator
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import os, json, wave
+          from pathlib import Path
+          root = Path('GeneratedBanks') / os.environ['ENGINE_ID']
+          bank = json.loads((root / 'EngineAudioBank.json').read_text(encoding='utf-8-sig'))
+          settings = json.loads(Path('engine-banks.json').read_text(encoding='utf-8-sig'))
+          engine = next(e for e in settings['engines'] if e['moduleId'] == os.environ['ENGINE_ID'])
+          states = bank['states']
+          expected = len(engine['rpms']) * len(settings['loads'])
+          assert len(states) == expected, (len(states), expected)
+          assert len({s['clip'] for s in states}) == expected, 'Duplicate WAV paths'
+          assert len({s['rpm'] for s in states}) == len(engine['rpms']), 'RPM grid collapsed'
+          assert len({s['load'] for s in states}) == len(settings['loads']), 'Incomplete load grid'
+          assert len({(s['rpm'],s['load']) for s in states}) == expected, 'Incomplete state grid'
+          for clip in [bank['startClip'], bank['shutdownClip']] + [s['clip'] for s in states]:
+              with wave.open(str(root / clip), 'rb') as w:
+                  assert w.getnchannels() == 1 and w.getsampwidth() == 2
+                  assert w.getframerate() == bank['sampleRate'] and w.getnframes() > 0
+                  assert any(w.readframes(w.getnframes())), f'Silent PCM: {clip}'
+          for state in states:
+              print(state['rpm'], state['load'], 'measured RPM:', state['measuredRpm'], 'seam:', state['seamError'])
+          print(f'Validated {expected} loops plus start and shutdown')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Audio bank verification failed' }
+      - name: Upload WAV and JSON
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: AudioBank-${{ inputs.engine }}-${{ inputs.quality }}
+          path: |
+            generator/GeneratedBanks/${{ inputs.engine }}/
+          if-no-files-found: error
+      - name: Link to download
+        run: |
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '[Download generated audio bank](${{ steps.upload.outputs.artifact-url }})'
